@@ -104,7 +104,16 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             *ns = context.tree_builder_simulator.current_ns();
         }
 
-        match self.emit_tag_lexeme(context, &lexeme)? {
+        let directive = self.emit_tag_lexeme(context, &lexeme);
+
+        // The buffer goes back for the next start tag: one allocation for
+        // the document, not one per tag that has attributes.
+        if let StartTag { mut attributes, .. } = lexeme.token_outline {
+            attributes.clear();
+            self.spare_attributes = attributes;
+        }
+
+        match directive? {
             ParserDirective::Lex => Ok(()),
             ParserDirective::WherePossibleScanForTagsOnly => self.change_parser_directive(
                 self.lexeme_start,
@@ -170,7 +179,7 @@ impl<S: LexemeSink> StateMachineActions for Lexer<S> {
             name: Range::default(),
             name_hash: LocalNameHash::new(),
             ns: Namespace::default(),
-            attributes: Vec::new(),
+            attributes: std::mem::take(&mut self.spare_attributes),
             self_closing: false,
         });
     }

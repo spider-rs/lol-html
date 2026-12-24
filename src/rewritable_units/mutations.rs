@@ -38,50 +38,59 @@ impl MutationsInner {
     }
 }
 
+/// The changes asked of one token.
+///
+/// Held in the token, not in a box: a token that is changed is the common
+/// case for a rewriter with a handler on most elements, and the box was an
+/// allocation per changed tag.
 pub(crate) struct Mutations {
-    inner: Option<Box<MutationsInner>>,
+    inner: MutationsInner,
+    mutated: bool,
 }
 
 impl Mutations {
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
-        Self { inner: None }
+        Self {
+            inner: MutationsInner {
+                content_before: DynamicString::new(),
+                replacement: DynamicString::new(),
+                content_after: DynamicString::new(),
+                removed: false,
+            },
+            mutated: false,
+        }
     }
 
+    /// The changes, if any were asked for. Leaves none behind.
     #[inline]
-    pub fn take(&mut self) -> Option<Box<MutationsInner>> {
-        self.inner.take()
+    pub fn take(&mut self) -> Option<MutationsInner> {
+        if self.mutated {
+            Some(std::mem::replace(self, Self::new()).inner)
+        } else {
+            None
+        }
     }
 
     #[inline]
     pub fn if_mutated(&mut self) -> Option<&mut MutationsInner> {
-        self.inner.as_deref_mut()
+        if self.mutated {
+            Some(&mut self.inner)
+        } else {
+            None
+        }
     }
 
     #[inline]
     pub fn mutate(&mut self) -> &mut MutationsInner {
-        #[inline(never)]
-        fn alloc_content(inner: &mut Option<Box<MutationsInner>>) -> &mut MutationsInner {
-            inner.get_or_insert_with(move || {
-                Box::new(MutationsInner {
-                    content_before: DynamicString::new(),
-                    replacement: DynamicString::new(),
-                    content_after: DynamicString::new(),
-                    removed: false,
-                })
-            })
-        }
-
-        match &mut self.inner {
-            Some(inner) => inner,
-            uninit => alloc_content(uninit),
-        }
+        self.mutated = true;
+        &mut self.inner
     }
 
     #[inline]
     pub fn removed(&self) -> bool {
-        self.inner.as_ref().is_some_and(|inner| inner.removed)
+        self.mutated && self.inner.removed
     }
 }
 

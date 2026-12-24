@@ -29,6 +29,8 @@ pub(crate) struct Lexer<S> {
     current_tag_token: Option<TagTokenOutline>,
     current_non_tag_content_token: Option<NonTagContentTokenOutline>,
     current_attr: Option<AttributeOutline>,
+    /// The attribute buffer of the last start tag, emptied, for the next one.
+    spare_attributes: AttributeBuffer,
     last_start_tag_name_hash: LocalNameHash,
     closing_quote: u8,
     last_text_type: TextType,
@@ -49,6 +51,7 @@ impl<S: LexemeSink> Lexer<S> {
             current_tag_token: None,
             current_non_tag_content_token: None,
             current_attr: None,
+            spare_attributes: Vec::new(),
             last_start_tag_name_hash: LocalNameHash::default(),
             closing_quote: b'"',
             last_text_type: TextType::Data,
