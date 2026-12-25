@@ -1,4 +1,5 @@
 use super::StreamingHandlerSink;
+use std::cell::Cell;
 use std::error::Error as StdError;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Mutex;
@@ -26,6 +27,16 @@ pub(crate) struct MutationsInner {
 
 impl MutationsInner {
     #[inline]
+    const fn new() -> Self {
+        Self {
+            content_before: DynamicString::new(),
+            replacement: DynamicString::new(),
+            content_after: DynamicString::new(),
+            removed: false,
+        }
+    }
+
+    #[inline]
     pub fn replace(&mut self, chunk: StringChunk) {
         self.remove();
         self.replacement.clear();
@@ -38,59 +49,57 @@ impl MutationsInner {
     }
 }
 
+thread_local! {
+    /// One emptied box, for the next token that is changed on this thread.
+    static SPARE: Cell<Option<Box<MutationsInner>>> = const { Cell::new(None) };
+}
+
 /// The changes asked of one token.
 ///
-/// Held in the token, not in a box: a token that is changed is the common
-/// case for a rewriter with a handler on most elements, and the box was an
-/// allocation per changed tag.
+/// A token is one pointer larger for it, changed or not: input that arrives
+/// in small pieces makes many tokens, and each is moved several times. The
+/// box is taken from [`SPARE`] and goes back there, so a changed token
+/// rarely allocates.
 pub(crate) struct Mutations {
-    inner: MutationsInner,
-    mutated: bool,
+    inner: Option<Box<MutationsInner>>,
 }
 
 impl Mutations {
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            inner: MutationsInner {
-                content_before: DynamicString::new(),
-                replacement: DynamicString::new(),
-                content_after: DynamicString::new(),
-                removed: false,
-            },
-            mutated: false,
-        }
+        Self { inner: None }
     }
 
     /// The changes, if any were asked for. Leaves none behind.
     #[inline]
     pub fn take(&mut self) -> Option<MutationsInner> {
-        if self.mutated {
-            Some(std::mem::replace(self, Self::new()).inner)
-        } else {
-            None
-        }
+        let mut inner = self.inner.take()?;
+        let changes = std::mem::replace(&mut *inner, MutationsInner::new());
+        // On a thread that is ending there is no spare to keep.
+        let _ = SPARE.try_with(|spare| spare.set(Some(inner)));
+        Some(changes)
     }
 
     #[inline]
     pub fn if_mutated(&mut self) -> Option<&mut MutationsInner> {
-        if self.mutated {
-            Some(&mut self.inner)
-        } else {
-            None
-        }
+        self.inner.as_deref_mut()
     }
 
     #[inline]
     pub fn mutate(&mut self) -> &mut MutationsInner {
-        self.mutated = true;
-        &mut self.inner
+        self.inner.get_or_insert_with(|| {
+            SPARE
+                .try_with(Cell::take)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Box::new(MutationsInner::new()))
+        })
     }
 
     #[inline]
     pub fn removed(&self) -> bool {
-        self.mutated && self.inner.removed
+        self.inner.as_ref().is_some_and(|inner| inner.removed)
     }
 }
 
